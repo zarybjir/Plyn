@@ -29,7 +29,7 @@ label{display:block;font-size:14px;color:var(--mut);margin:8px 0 4px}
 <nav>
 <div class="row"><button id="login" class="main">Přihlásit</button><button id="logout">Odhlásit vše</button></div>
 <div id="range"><label for="from">Od</label><input id="from" type="date"><label for="to">Do</label><input id="to" type="date"></div>
-<div class="row" style="margin-top:10px"><button id="a"></button><button id="b">Nabídka</button></div>
+<div class="row" style="margin-top:10px"><button id="a"></button><button id="n">Nominace</button><button id="b"></button></div>
 </nav>
 <main><p id="msg" role="status">Nejdřív se přihlaste.</p><div id="out"></div>
 <p style="color:var(--mut);font-size:14px">Verze pouze pro čtení. Nákup a žádosti jsou vypnuté.</p></main>
@@ -49,9 +49,8 @@ function card(rows,title){const c=document.createElement('div');c.className='car
  if(title){const h=document.createElement('strong');h.textContent=title;c.append(h)}
  for(const[k,v]of rows){if(v===undefined||v===null||v==='')continue;const d=document.createElement('div'),s=document.createElement('span'),b=document.createElement('b');s.textContent=k;b.textContent=v;d.append(s,b);c.append(d)}
  $('out').append(c)}
-// NomSys: jména polí nejsou ověřená, proto se vypisují všechna.
-function flat(o,p='',out=[]){for(const[k,v]of Object.entries(o||{})){if(out.length>24)break;
- if(v&&typeof v==='object'){if(!Array.isArray(v))flat(v,p+k+'.',out)}else if(!/uuid/i.test(k))out.push([p+k,v])}return out}
+const num=v=>v===undefined||v===null||v===''||isNaN(Number(v))?'':Number(v).toLocaleString('cs-CZ');
+const day=v=>v?new Date(String(v).slice(0,10)+'T12:00').toLocaleDateString('cs-CZ'):'';
 const result=(d,name)=>{const x=d?.results?.[name]?.data;if(x===undefined)throw unexpected(d,name);return x};
 // Do chyby jdou jen názvy polí, žádné hodnoty.
 const unexpected=(d,name)=>new Error('Neočekávaná odpověď NomSys ('+name+'; pole: '+Object.keys(d||{}).join(', ')+' / '+Object.keys(d?.results||{}).join(', ')+').');
@@ -63,15 +62,19 @@ const den=s=>s?new Date(s).toLocaleString('cs-CZ',{timeZone:'Europe/Prague'}):''
 async function firm(){const f=await cams('company/getBasicInfo');if(!f?.id)throw new Error('CAMS nevrátil firmu. Jste přihlášen?');return f}
 const load={
  async nomsysA(){const[f,t]=range();const l=(result(await nom(`/contracts?count=true&limit=100&page=1&fValidityFromTill=${t}&fValidityTillFrom=${f}`),'contractList'));
-  return()=>{for(const x of l)card(flat(x));return `Smlouvy: ${l.length}${l.length===100?' (zobrazeno prvních 100)':''}`}},
+  return()=>{for(const x of l)card([['Platnost',day(x.validityFrom)+' – '+day(x.validityTill)],['Objem (kWh)',num(x.wgv)],['Vtláčecí výkon (kWh/d)',num(x.ir)],['Těžební výkon (kWh/d)',num(x.wr)],['Stav',x.status]],'Smlouva '+(x.no||''));
+   return `Smlouvy: ${l.length}${l.length===100?' (zobrazeno prvních 100)':''}`}},
+ async nomsysN(){const[f,t]=range();const l=result(await nom(`/nominations?count=true&limit=100&page=1&order%5B%5D=-createdAt&fGasDayFrom=${f}&fGasDayTill=${t}&fIsLast=true`),'nominationList');
+  return()=>{for(const x of l)card([['Stav',x.status],['Pevná: nominováno',num(x.frmNominated)],['Pevná: potvrzeno',num(x.frmMatched)],['Přerušitelná: nominováno',num(x.itrNominated)],['Přerušitelná: potvrzeno',num(x.itrMatched)]],day(x.gasDay)+(x.company?.name?', '+x.company.name:''));
+   return `Nominace: ${l.length}${l.length===100?' (zobrazeno prvních 100)':''}`}},
  async nomsysB(){const[f]=range(),out=[];for(const c of await companies()){const d=await nom(`/extra-products/one-day/${f}/${encodeURIComponent(c.uuid)}`);const acc=result(d,'extraProductOneDayList').accounts;if(!acc)throw unexpected(d,'accounts');
   for(const a of acc)for(const x of a.products||[])out.push([c.name+(a.name?', '+a.name:''),x])}
-  return()=>{for(const[n,x]of out)card(flat(x),n);return `Nabídka na ${f}: ${out.length}`}},
+  return()=>{for(const[n,x]of out)card([['Vtláčení: dostupné (kWh/d)',num(x.rate?.injection)],['Vtláčení: cena',num(x.price?.injection)],['Těžba: dostupné (kWh/d)',num(x.rate?.withdrawal)],['Těžba: cena',num(x.price?.withdrawal)]],x.key+' ('+n+')');return `Nabídka na ${day(f)}: ${out.length}`}},
  async camsA(){const[f,t]=range(),fm=await firm();const d=await cams('capacityRequest/list',{brpIdList:[fm.id],orderBy:{cts:'desc'}});
   const a=new Date(f+'T06:00'),b=new Date(t+'T06:00');b.setDate(b.getDate()+1);
   const l=(d.itemList||[]).filter(x=>new Date(x.period?.from)<b&&(!x.period?.to||new Date(x.period.to)>a));
-  return()=>{for(const x of l)card([['Bod',nazev(x.interconnectionPoint?.name)||x.interconnectionPoint?.id||x.interconnectionPointId],['Od',den(x.period?.from)],['Do',den(x.period?.to)],['Typ',x.capacityTypeCode],['Období',x.periodTypeCode],['kWh/h',x.quantityRequest],['Stav',x.stateCode]],'Požadavek '+x.id);
-   return `Požadavky v období: ${l.length}. Smlouvy se zatím nenačítají.`}},
+  return()=>{for(const x of l)card([['Bod',nazev(x.interconnectionPoint?.name)||x.interconnectionPoint?.id||x.interconnectionPointId],['Od',den(x.period?.from)],['Do',den(x.period?.to)],['Typ',{firm:'pevná',intr:'přerušitelná'}[x.capacityTypeCode]||x.capacityTypeCode],['Výkon (kWh/h)',num(x.quantityRequest)],['Stav',x.stateCode]]);
+   return `Nákupy (žádosti) v období: ${l.length}`}},
  async camsB(){const fm=await firm(),d=await cams('capacityRequest/initCreate',{brpId:fm.id});
   const web=d.productTypeIpAndPeriodTypes?.web||{},ci=d.initData||{},name=(list,key,v)=>nazev((list||[]).find(x=>String(x[key])===String(v))?.name)||v;
   return()=>{for(const[p,points]of Object.entries(web))for(const[id,types]of Object.entries(points))card([['Produkt',name(ci.productType,'code',p)],['Období',types.map(c=>name(ci.periodType,'code',c)).join(', ')]],name(ci.interconnectionPointList,'id',id));
@@ -81,10 +84,10 @@ async function go(which){clear();const my=run;say('Načítání…');
  try{const show=await load[sys+which]();if(my===run)say(show())}catch(e){if(my===run)say(e.message,true)}}
 function pick(s){sys=s;clear();document.body.className=s==='cams'?'cams':'';
  document.querySelector('h1').textContent=s==='cams'?'CAMS: přepravní kapacita':'NomSys: skladovací výkon';
- $('a').textContent=s==='cams'?'Požadavky':'Smlouvy';
+ $('a').textContent=s==='cams'?'Nákupy':'Smlouvy';$('b').textContent=s==='cams'?'Nabídka':'Nákup';$('n').hidden=s==='cams';
  document.querySelectorAll('[data-s]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s===s));say('Zvolte, co načíst.')}
 document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>pick(b.dataset.s));
-$('a').onclick=()=>go('A');$('b').onclick=()=>go('B');
+$('a').onclick=()=>go('A');$('n').onclick=()=>go('N');$('b').onclick=()=>go('B');
 $('login').onclick=()=>A.login(sys);
 $('logout').onclick=()=>{clear();A.logout();say('Odhlášeno.')};
 $('upd').onclick=()=>A.update();
