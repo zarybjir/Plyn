@@ -56,7 +56,7 @@ header{border-top:6px solid var(--acc)}h1{color:var(--acc)}
 <div id="s-list"></div></section>
 <section id="hist" hidden></section>
 </main>
-<footer hidden style="max-width:520px;margin:auto;padding:0 16px 32px;text-align:center"><p id="ver"></p><button id="upd" type="button">Zkontrolovat aktualizaci</button><p id="ust" role="status"></p></footer>
+<footer hidden style="max-width:520px;margin:auto;padding:0 16px 32px;text-align:center"><p id="ver"></p><button id="upd" type="button">Otevřít nejnovější verzi</button></footer>
 <script>
 const $=id=>document.getElementById(id);
 let sys='NomSys',tab='ord',draft=null,hist=[],mine=[];
@@ -114,7 +114,6 @@ $('ok').onclick=()=>{if(!draft)return;const nom=sys==='NomSys';let extra;
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
 if(window.Android){const f=document.querySelector('footer');f.hidden=false;
 $('ver').textContent='Verze '+Android.version();$('upd').onclick=()=>Android.update()}
-window.status_=t=>$('ust').textContent=t;
 const points=['Lanžhot, vstup','Lanžhot, výstup','Brandov, vstup','Brandov, výstup','Waidhaus, vstup','Waidhaus, výstup','Zásobníky, vstup','Zásobníky, výstup'];
 for(const x of points)$('c-point').add(new Option(x));
 const rel=n=>iso(gd(new Date(),n)),today=new Date();
