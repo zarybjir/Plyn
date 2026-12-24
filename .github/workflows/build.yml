@@ -1,0 +1,37 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.11.1" }
+      - name: Keystore
+        env:
+          KS_B64: ${{ secrets.PLYN_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KS_B64" ]; then
+            echo "::error::Chybí secrets PLYN_KEYSTORE_B64 a PLYN_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/plyn.p12"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/plyn.p12" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.PLYN_KEYSTORE_PASSWORD }}
+        run: gradle --no-daemon assembleRelease
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp nomsys/build/outputs/apk/release/nomsys-release.apk nomsys.apk
+          cp cams/build/outputs/apk/release/cams-release.apk cams.apk
+          gh release create "v$GITHUB_RUN_NUMBER" nomsys.apk cams.apk --target "$GITHUB_SHA" --latest --title "Verze $GITHUB_RUN_NUMBER" --notes "Ukázkové appky NomSys a CAMS."

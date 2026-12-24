@@ -1,0 +1,28 @@
+def env = System.getenv()
+android {
+    compileSdk 34
+    defaultConfig {
+        minSdk 29
+        targetSdk 34
+        versionCode((env.GITHUB_RUN_NUMBER ?: "1") as int)
+        versionName(env.GITHUB_RUN_NUMBER ?: "1")
+        buildConfigField "String", "REPO", "\"${env.GITHUB_REPOSITORY ?: ''}\""
+    }
+    buildFeatures { buildConfig true }
+    sourceSets { main {
+        java.srcDirs += "../common/java"
+        res.srcDirs += "../common/res"
+        manifest.srcFile "../common/AndroidManifest.xml"
+    } }
+    signingConfigs { release {
+        if (env.KEYSTORE_FILE) {
+            storeFile file(env.KEYSTORE_FILE)
+            storePassword env.KEYSTORE_PASSWORD
+            keyAlias "plyn"
+            keyPassword env.KEYSTORE_PASSWORD
+        }
+    } }
+    buildTypes { release { signingConfig signingConfigs.release } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = "17" }
+}
