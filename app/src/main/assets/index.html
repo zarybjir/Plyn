@@ -52,19 +52,21 @@ function card(rows,title){const c=document.createElement('div');c.className='car
 // NomSys: jména polí nejsou ověřená, proto se vypisují všechna.
 function flat(o,p='',out=[]){for(const[k,v]of Object.entries(o||{})){if(out.length>24)break;
  if(v&&typeof v==='object'){if(!Array.isArray(v))flat(v,p+k+'.',out)}else if(!/uuid/i.test(k))out.push([p+k,v])}return out}
-const result=(d,name)=>{const x=d?.data?.results?.[name]?.data;if(x===undefined)throw new Error('Neočekávaná odpověď NomSys.');return x};
-const items=x=>Array.isArray(x)?x:x?.itemList||x?.items||x?.rows||[x];
+const result=(d,name)=>{const x=d?.results?.[name]?.data;if(x===undefined)throw unexpected(d,name);return x};
+// Do chyby jdou jen názvy polí, žádné hodnoty.
+const unexpected=(d,name)=>new Error('Neočekávaná odpověď NomSys ('+name+'; pole: '+Object.keys(d||{}).join(', ')+' / '+Object.keys(d?.results||{}).join(', ')+').');
 async function companies(){const d=await nom('/resolvers?companies%5B0%5D%5Bns%5D=companyList&companies%5B0%5D%5Border%5D%5B%5D=name');
- const l=d?.data?.results?.resolverList?.data?.companyList;if(!l)throw new Error('Neočekávaná odpověď NomSys.');return l}
+ const l=result(d,'resolverList').companyList;if(!l)throw unexpected(d,'companyList');return l.filter(c=>c.isActive!==false)}
 const range=()=>{const f=$('from').value,t=$('to').value;if(!f||!t||t<f)throw new Error('Zadejte platné období.');return[f,t]};
 const nazev=n=>typeof n==='object'&&n?n.cs||n.en:n;
 const den=s=>s?new Date(s).toLocaleString('cs-CZ',{timeZone:'Europe/Prague'}):'';
 async function firm(){const f=await cams('company/getBasicInfo');if(!f?.id)throw new Error('CAMS nevrátil firmu. Jste přihlášen?');return f}
 const load={
- async nomsysA(){const[f,t]=range();const l=items(result(await nom(`/contracts?count=true&limit=100&page=1&fValidityFromTill=${t}&fValidityTillFrom=${f}`),'contractList'));
+ async nomsysA(){const[f,t]=range();const l=(result(await nom(`/contracts?count=true&limit=100&page=1&fValidityFromTill=${t}&fValidityTillFrom=${f}`),'contractList'));
   return()=>{for(const x of l)card(flat(x));return `Smlouvy: ${l.length}${l.length===100?' (zobrazeno prvních 100)':''}`}},
- async nomsysB(){const[f]=range(),out=[];for(const c of await companies()){const d=await nom(`/extra-products/one-day/${f}/${encodeURIComponent(c.uuid)}`);out.push([c.name,items(result(d,'extraProductOneDayList'))])}
-  return()=>{for(const[n,l]of out)for(const x of l)card(flat(x),n);return `Nabídka na ${f}`}},
+ async nomsysB(){const[f]=range(),out=[];for(const c of await companies()){const d=await nom(`/extra-products/one-day/${f}/${encodeURIComponent(c.uuid)}`);const acc=result(d,'extraProductOneDayList').accounts;if(!acc)throw unexpected(d,'accounts');
+  for(const a of acc)for(const x of a.products||[])out.push([c.name+(a.name?', '+a.name:''),x])}
+  return()=>{for(const[n,x]of out)card(flat(x),n);return `Nabídka na ${f}: ${out.length}`}},
  async camsA(){const[f,t]=range(),fm=await firm();const d=await cams('capacityRequest/list',{brpIdList:[fm.id],orderBy:{cts:'desc'}});
   const a=new Date(f+'T06:00'),b=new Date(t+'T06:00');b.setDate(b.getDate()+1);
   const l=(d.itemList||[]).filter(x=>new Date(x.period?.from)<b&&(!x.period?.to||new Date(x.period.to)>a));
