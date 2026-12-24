@@ -66,13 +66,28 @@ const range=()=>{const f=$('from').value,t=$('to').value;if(!f||!t||t<f)throw ne
 const nazev=n=>typeof n==='object'&&n?n.cs||n.en:n;
 const den=s=>s?new Date(s).toLocaleString('cs-CZ',{timeZone:'Europe/Prague'}):'';
 async function firm(){const f=await cams('company/getBasicInfo');if(!f?.id)throw new Error('CAMS nevrátil firmu. Jste přihlášen?');return f}
+// Stejný výpočet jako přehled na webu NomSys, pro jeden den.
+const n0=v=>Number(v)||0;
+const zKrivky=(k,pct)=>n0((k||[]).find(r=>r.start!==null&&r.end!==null&&(r.isStartInc?pct>=Number(r.start):pct>Number(r.start))&&(r.isEndInc?pct<=Number(r.end):pct<Number(r.end)))?.value);
+function vykon(krivka,cba,wgv,hlavni,denni,nedostupnost){
+ const spocti=c=>{let v=(c/100*hlavni+denni)*(100-nedostupnost)/100;if(v+cba>wgv)v=wgv-cba;if(cba+v<0)v=-cba;return v};
+ let c=zKrivky(krivka,wgv<cba?0:cba/(wgv||1)*100);const konec=spocti(c)+cba;
+ c=Math.max(c,zKrivky(krivka,wgv<konec?0:konec/(wgv||1)*100));return spocti(c)}
+function vykony(p,f){const den_=x=>String(x.dateAt).slice(0,10)===f,l=p.vgsUnavailablePct||[],u=l.find(den_)||(l.length===1?l[0]:null),out=[];
+ for(const c of p.companies)for(const a of c.accounts||[]){const r=(a.data||[]).find(den_)||(a.data?.length===1?a.data[0]:null);if(!r||!a.product)continue;
+  if(!n0(r.wgv)&&!n0(r.contractedMainIr)&&!n0(r.contractedMainWr)&&!n0(r.contractedDailyFirmIr)&&!n0(r.contractedDailyFirmWr))continue;
+  const wgv=n0(r.wgv),cba=Math.max(0,n0(a.cbaInitial)+n0(r.gasTransferIr)-n0(r.gasTransferWr));
+  out.push({name:(a.account?.name||'Účet neuveden')+(p.companies.length>1?', '+(c.company?.name||''):''),wgv,cba,pct:wgv?Math.round(cba/wgv*1000)/10:0,
+   ir:Math.round(Math.max(0,vykon(a.product.curvesIn,cba,wgv,n0(r.contractedMainIr),n0(r.contractedDailyFirmIr),n0(u?.ir)))),
+   wr:Math.round(Math.abs(vykon(a.product.curvesOut,cba,wgv,n0(r.contractedMainWr),n0(r.contractedDailyFirmWr),n0(u?.wr))))})}
+ return out.sort((a,b)=>a.name.localeCompare(b.name,'cs'))}
 const load={
- async nomsysA(){const[f]=range();const l=await all(`/contracts?count=true&fValidityFromTill=${f}&fValidityTillFrom=${f}`,'contractList');
-  // Součet za jeden den. Různé stavy se nesčítají dohromady.
-  const g=new Map();for(const x of l){const u=ucet(x),key=u+'|'+(x.status||'');
-   const o=g.get(key)||g.set(key,{u,status:x.status,n:0,wgv:0,ir:0,wr:0}).get(key);o.n++;for(const k of['wgv','ir','wr'])o[k]+=Number(x[k])||0}
-  return()=>{for(const o of[...g.values()].sort((a,b)=>a.u.localeCompare(b.u,'cs')))card([['Objem (kWh)',num(o.wgv)],['Vtláčecí výkon (kWh/d)',num(o.ir)],['Těžební výkon (kWh/d)',num(o.wr)],['Stav smluv',o.status],['Počet smluv',o.n]],o.u);
-   return `Stav k ${day(f)} (datum „Od“)`+bezUctu(l)}},
+ async nomsysA(){const[f]=range();const d=await nom(`/predictions/calc-on-client?gasDayFrom=${f}&gasDayTill=${f}`);
+  const p=result(d,'predictionCalcOnClient');if(!p.companies)throw unexpected(d,'companies');
+  const out=vykony(p,f);
+  if(!out.length)return()=>"Pro tento den nejsou žádné účty s kapacitou.";
+  return()=>{for(const o of out)card([['Objem (kWh)',num(o.wgv)],['Zásoba (kWh)',num(o.cba)],['Naplnění (%)',num(o.pct)],['Vtláčecí výkon (kWh/d)',num(o.ir)],['Těžební výkon (kWh/d)',num(o.wr)]],o.name);
+   return `Pevné výkony dle křivek, plynárenský den ${day(f)}`}},
  async nomsysN(){const[f,t]=range();const l=await all(`/nominations?count=true&order%5B%5D=-createdAt&fGasDayFrom=${f}&fGasDayTill=${t}&fIsLast=true`,'nominationList');
   l.sort((a,b)=>ucet(a).localeCompare(ucet(b),'cs')||String(a.gasDay).localeCompare(String(b.gasDay)));
   return()=>{for(const x of l)card([['Plynárenský den',day(x.gasDay)],['Stav',x.status],['Pevná: nominováno',num(x.frmNominated)],['Pevná: potvrzeno',num(x.frmMatched)],['Přerušitelná: nominováno',num(x.itrNominated)],['Přerušitelná: potvrzeno',num(x.itrMatched)]],ucet(x));
@@ -101,7 +116,8 @@ $('a').onclick=()=>go('A');$('n').onclick=()=>go('N');$('b').onclick=()=>go('B')
 $('login').onclick=()=>A.login(sys);
 $('logout').onclick=()=>{clear();A.logout();say('Odhlášeno.')};
 $('upd').onclick=()=>A.update();
-const today=new Date(),iso=new Date(today-today.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+// Plynárenský den začíná v 6:00.
+const today=new Date(Date.now()-6*36e5),iso=new Date(today-today.getTimezoneOffset()*6e4).toISOString().slice(0,10);
 $('from').value=$('to').value=iso;
 pick('nomsys');say('Nejdřív se přihlaste.');$('ver').textContent='Verze '+A.version();
 </script>
