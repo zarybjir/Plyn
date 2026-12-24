@@ -31,12 +31,12 @@ jobs:
       - name: Build
         env:
           KEYSTORE_PASSWORD: ${{ secrets.PLYN_KEYSTORE_PASSWORD }}
-        run: gradle --no-daemon --console=plain "assemble${VARIANT^}"
+        run: gradle --no-daemon --console=plain "test${VARIANT^}UnitTest" "assemble${VARIANT^}"
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp "app/build/outputs/apk/$VARIANT/app-$VARIANT.apk" plyn.apk
-          NOTES="Plyn: NomSys a CAMS, pouze čtení."
+          NOTES="Plyn: přehledy NomSys a CAMS, nákup denního výkonu v NomSys."
           if [ "$VARIANT" = debug ]; then NOTES="$NOTES Zkušební podpis: před instalací další verze je nutné appku odinstalovat."; fi
           gh release create "v$GITHUB_RUN_NUMBER" plyn.apk --target "$GITHUB_SHA" --latest --title "Verze $GITHUB_RUN_NUMBER" --notes "$NOTES"

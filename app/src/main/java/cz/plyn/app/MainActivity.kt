@@ -22,10 +22,15 @@ import android.widget.Toast
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.math.RoundingMode
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlin.concurrent.thread
 
 private const val NOMSYS_WEB = "https://nomsys.czgs.cz/en/login"
@@ -40,7 +45,7 @@ private const val PAGE_STATE = "(()=>{const e=document.getElementById('errorText
     "const p=document.getElementById('passwordInput');if(p&&p.offsetParent)return 'password';" +
     "return $CODE_INPUT?'code':''})()"
 
-/** Appka pouze čte: NomSys jen metodou GET, z CAMS jen tyto příkazy. */
+/** Z CAMS appka jen čte. V NomSys zapisuje jedině nákup, po potvrzení v nativním dialogu. */
 private val CAMS_READ = mapOf(
     "company/getBasicInfo" to CAMS_CCM,
     "capacityRequest/initCreate" to CAMS_CAPACITY,
@@ -239,12 +244,12 @@ class MainActivity : Activity() {
         js("reply($id,$ok," + JSONObject.quote(text) + ")")
     }
 
-    private fun nomsysRequest(method: String, path: String, payload: String = "{}"): Pair<Int, String> {
+    private fun nomsysRequest(method: String, path: String, payload: String = "{}", timeout: Int = 60_000): Pair<Int, String> {
         val cookies = CookieManager.getInstance()
         val c = URL(NOMSYS_API + path).openConnection() as HttpURLConnection
         c.requestMethod = method
         c.connectTimeout = 20_000
-        c.readTimeout = 60_000
+        c.readTimeout = timeout
         c.instanceFollowRedirects = false
         c.setRequestProperty("Accept", "application/json")
         c.setRequestProperty("Origin", "https://nomsys.czgs.cz")
@@ -252,7 +257,9 @@ class MainActivity : Activity() {
         if (method == "POST") {
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write(payload.toByteArray()) }
+            val bytes = payload.toByteArray()
+            c.setFixedLengthStreamingMode(bytes.size) // bez tichého opakování požadavku
+            c.outputStream.use { it.write(bytes) }
         }
         val status = c.responseCode
         c.headerFields.filterKeys { it.equals("Set-Cookie", ignoreCase = true) }.values.flatten()
@@ -276,6 +283,146 @@ class MainActivity : Activity() {
             }
         } catch (e: Exception) {
             reply(id, false, "NomSys není dostupný: ${e.message}")
+        }
+    }
+
+    // --- Nákup denního výkonu -------------------------------------------------
+
+    private var buying = false
+
+    private data class Purchase(val company: String, val companyName: String, val account: String,
+                                val product: String, val period: String, val gasDay: String)
+
+    private fun message(title: String, text: String) = main.post {
+        if (!isFinishing) AlertDialog.Builder(this).setTitle(title).setMessage(text)
+            .setPositiveButton("Zavřít", null).setCancelable(false).show()
+    }
+
+    private fun abort(text: String) = main.post {
+        buying = false
+        message("Nic se neodeslalo", text)
+    }
+
+    /** Aktuální nabídka přímo z NomSys. Vrací nabídku a název účtu. */
+    private fun fetchOffer(p: Purchase): Pair<Offer, String> {
+        val path = "/extra-products/one-day/${p.gasDay}/${Uri.encode(p.company)}"
+        var (status, body) = nomsysRequest("GET", path)
+        if (status == 401 && nomsysRequest("POST", "/refresh").first < 300) {
+            val again = nomsysRequest("GET", path)
+            status = again.first
+            body = again.second
+        }
+        check(status != 401) { "Nejste přihlášen do NomSys." }
+        check(status < 300) { "NomSys odpověděl chybou $status." }
+        val accounts = JSONObject(body).getJSONObject("results").getJSONObject("extraProductOneDayList")
+            .getJSONObject("data").getJSONArray("accounts")
+        val account = (0 until accounts.length()).map { accounts.getJSONObject(it) }
+            .firstOrNull { it.getString("uuid") == p.account } ?: error("Účet už v nabídce není.")
+        val products = account.getJSONArray("products")
+        val product = (0 until products.length()).map { products.getJSONObject(it) }
+            .firstOrNull { it.getString("key") == p.product } ?: error("Produkt už v nabídce není.")
+        fun number(group: String) = product.optJSONObject(group)?.let { g ->
+            if (g.isNull(p.period)) null else g.get(p.period).toString().toBigDecimalOrNull()
+        }
+        val precision = if (product.isNull("priceFractionPrecision")) null else product.getInt("priceFractionPrecision")
+        return Offer(p.period, number("rate"), number("price"), product.optBoolean("priceReadOnly"),
+            product.optBoolean("rateCheckAvailable"), precision) to account.optString("name", p.account)
+    }
+
+    private fun startPurchase(p: Purchase) {
+        if (buying) return
+        val gasToday = LocalDateTime.now(ZoneId.of("Europe/Prague")).minusHours(6).toLocalDate()
+        val day = runCatching { LocalDate.parse(p.gasDay) }.getOrNull()
+        if (day == null || day.isBefore(gasToday)) {
+            message("Nic se neodeslalo", "Plynárenský den už uplynul.")
+            return
+        }
+        buying = true
+        thread {
+            try {
+                val (offer, name) = fetchOffer(p)
+                main.post { askOrder(p, offer, name) }
+            } catch (e: Exception) {
+                abort(e.message ?: "Nabídku se nepodařilo načíst.")
+            }
+        }
+    }
+
+    private fun summary(p: Purchase, name: String) = "Firma: ${p.companyName}\nÚčet: $name\n" +
+        "Plynárenský den: ${p.gasDay}\nProdukt: ${p.product}\n" +
+        "Směr: " + (if (p.period == "injection") "vtláčení" else "těžba")
+
+    private fun askOrder(p: Purchase, offer: Offer, name: String) {
+        if (isFinishing) return
+        val max = offer.rate?.abs()?.toPlainString() ?: "neuvedeno"
+        val kind = if (offer.priceReadOnly) "Pevná cena" else "Minimální cena"
+        val info = TextView(this).apply {
+            text = summary(p, name) + "\nDostupné: $max kWh/d\n$kind: " +
+                (offer.price?.toPlainString() ?: "neuvedena") + " CZK/MWh/d"
+        }
+        val volume = EditText(this).apply {
+            hint = "Výkon v kWh/d"
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val price = EditText(this).apply {
+            hint = "Cena v CZK/MWh/d"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(offer.price?.toPlainString() ?: "")
+            isEnabled = !offer.priceReadOnly
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 16, 48, 0)
+            listOf<View>(info, volume, price).forEach { addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        }
+        AlertDialog.Builder(this).setTitle("Nový nákup").setView(box).setCancelable(false)
+            .setNegativeButton("Zrušit") { _, _ -> buying = false }
+            .setPositiveButton("Pokračovat") { _, _ ->
+                val volumeText = volume.text.toString()
+                val priceText = price.text.toString()
+                try {
+                    confirmOrder(p, offer, name, volumeText, priceText, buildOrder(offer, volumeText, priceText))
+                } catch (e: IllegalArgumentException) {
+                    abort(e.message ?: "Neplatné zadání.")
+                }
+            }.show()
+    }
+
+    private fun confirmOrder(p: Purchase, offer: Offer, name: String, volume: String, price: String, order: Order) {
+        AlertDialog.Builder(this).setTitle("Závazný nákup").setCancelable(false)
+            .setMessage(summary(p, name) + "\nVýkon: ${order.value} kWh/d\nCena: ${order.price} CZK/MWh/d\n" +
+                "Orientačně celkem: ${order.dayCost.setScale(2, RoundingMode.HALF_UP).toPlainString()} CZK")
+            .setNegativeButton("Zrušit") { _, _ -> buying = false }
+            .setPositiveButton("Koupit") { _, _ -> send(p, offer, volume, price, order) }
+            .show()
+    }
+
+    /** Odešle objednávku právě jednou. */
+    private fun send(p: Purchase, shown: Offer, volume: String, price: String, order: Order) = thread {
+        try {
+            val fresh = fetchOffer(p).first
+            check(fresh.price?.toPlainString() == shown.price?.toPlainString() && fresh.priceReadOnly == shown.priceReadOnly) {
+                "Cena v nabídce se mezitím změnila. Zkontrolujte ji a zadejte nákup znovu."
+            }
+            check(buildOrder(fresh, volume, price) == order) { "Nabídka se mezitím změnila." }
+        } catch (e: Exception) {
+            abort(e.message ?: "Nabídku se nepodařilo ověřit.")
+            return@thread
+        }
+        val body = JSONObject().put("accountUuid", p.account).put("gasDay", p.gasDay).put("gasPeriod", p.period)
+            .put("product", p.product).put("value", order.value).put("price", order.price).toString()
+        val unknown = "Neopakujte nákup. Nejdřív zkontrolujte smlouvy na webu NomSys."
+        try {
+            val (status, answer) = nomsysRequest("POST", "/extra-products/one-day", body, 120_000)
+            when {
+                status in 200..299 -> message("NomSys objednávku přijal", "Zkontrolujte novou smlouvu na webu NomSys.\n\n" + answer.take(300))
+                status in 400..499 && status != 408 -> message("NomSys objednávku odmítl", "Chyba $status\n" + answer.take(500))
+                else -> message("Stav objednávky není známý", "Chyba $status. $unknown")
+            }
+        } catch (e: Exception) {
+            message("Stav objednávky není známý", "${e.message}. $unknown")
+        } finally {
+            main.post { buying = false }
         }
     }
 
@@ -334,6 +481,9 @@ class MainActivity : Activity() {
         @JavascriptInterface fun update() = Updater.run(applicationContext)
         @JavascriptInterface fun login(system: String) { main.post { startLogin(system) } }
         @JavascriptInterface fun nomsys(id: Int, path: String) { nomsysGet(id, path) }
+        @JavascriptInterface fun buy(company: String, companyName: String, account: String, product: String, period: String, gasDay: String) {
+            main.post { startPurchase(Purchase(company, companyName, account, product, period, gasDay)) }
+        }
         @JavascriptInterface fun cams(id: Int, command: String, args: String) { main.post { camsGet(id, command, args) } }
         @JavascriptInterface fun logout() {
             main.post {

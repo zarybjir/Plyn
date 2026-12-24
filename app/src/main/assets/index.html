@@ -32,7 +32,7 @@ label{display:block;font-size:14px;color:var(--mut);margin:8px 0 4px}
 <div class="row" style="margin-top:10px"><button id="a"></button><button id="n">Nominace</button><button id="b"></button></div>
 </nav>
 <main><p id="msg" role="status">Nejdřív se přihlaste.</p><div id="out"></div>
-<p style="color:var(--mut);font-size:14px">Verze pouze pro čtení. Nákup a žádosti jsou vypnuté.</p></main>
+<p style="color:var(--mut);font-size:14px">Nákup v NomSys je závazný a vždy se potvrzuje. Žádosti v CAMS jsou vypnuté.</p></main>
 <footer><p id="ver"></p><button id="upd">Zkontrolovat aktualizaci</button><p id="ust" role="status"></p></footer>
 <script>
 const $=id=>document.getElementById(id),A=window.Android;
@@ -48,7 +48,7 @@ function say(t,err){$('msg').textContent=t;$('msg').className=err?'err':''}
 function card(rows,title){const c=document.createElement('div');c.className='card';
  if(title){const h=document.createElement('strong');h.textContent=title;c.append(h)}
  for(const[k,v]of rows){if(v===undefined||v===null||v==='')continue;const d=document.createElement('div'),s=document.createElement('span'),b=document.createElement('b');s.textContent=k;b.textContent=v;d.append(s,b);c.append(d)}
- $('out').append(c)}
+ $('out').append(c);return c}
 const num=v=>v===undefined||v===null||v===''||isNaN(Number(v))?'':Number(v).toLocaleString('cs-CZ');
 const day=v=>v?new Date(String(v).slice(0,10)+'T12:00').toLocaleDateString('cs-CZ'):'';
 const ucet=x=>x.account?.name||x.accountName||'Účet neuveden';
@@ -93,8 +93,13 @@ const load={
   return()=>{for(const x of l)card([['Plynárenský den',day(x.gasDay)],['Stav',x.status],['Pevná: nominováno',num(x.frmNominated)],['Pevná: potvrzeno',num(x.frmMatched)],['Přerušitelná: nominováno',num(x.itrNominated)],['Přerušitelná: potvrzeno',num(x.itrMatched)]],ucet(x));
    return `Nominace: ${l.length}`+bezUctu(l)}},
  async nomsysB(){const[f]=range(),out=[];for(const c of await companies()){const d=await nom(`/extra-products/one-day/${f}/${encodeURIComponent(c.uuid)}`);const acc=result(d,'extraProductOneDayList').accounts;if(!acc)throw unexpected(d,'accounts');
-  for(const a of acc)for(const x of a.products||[])out.push([c.name+(a.name?', '+a.name:''),x])}
-  return()=>{for(const[n,x]of out)card([['Vtláčení: dostupné (kWh/d)',num(x.rate?.injection)],['Vtláčení: cena',num(x.price?.injection)],['Těžba: dostupné (kWh/d)',num(x.rate?.withdrawal)],['Těžba: cena',num(x.price?.withdrawal)]],x.key+' ('+n+')');return `Nabídka na ${day(f)}: ${out.length}`}},
+  for(const a of acc)for(const x of a.products||[])out.push({c,a,x})}
+  const abs=v=>v===undefined||v===null||v===''?'':num(Math.abs(Number(v)));
+  return()=>{for(const{c,a,x}of out){const el=card([['Vtláčení: dostupné (kWh/d)',abs(x.rate?.injection)],['Vtláčení: cena',num(x.price?.injection)],['Těžba: dostupné (kWh/d)',abs(x.rate?.withdrawal)],['Těžba: cena',num(x.price?.withdrawal)]],x.key+' ('+c.name+(a.name?', '+a.name:'')+')');
+    for(const[period,label]of[['injection','Koupit vtláčení'],['withdrawal','Koupit těžbu']]){const r=x.rate?.[period]??null,pr=x.price?.[period]??null;
+     if((r===null&&pr===null)||(x.rateCheckAvailable&&r!==null&&Number(r)===0))continue;
+     const t=document.createElement('button');t.textContent=label;t.style.marginTop='8px';t.onclick=()=>A.buy(c.uuid,c.name,a.uuid,x.key,period,f);el.append(t)}}
+   return `Nabídka na ${day(f)}: ${out.length}`}},
  async camsA(){const[f,t]=range(),fm=await firm();const d=await cams('capacityRequest/list',{brpIdList:[fm.id],orderBy:{cts:'desc'}});
   const a=new Date(f+'T06:00'),b=new Date(t+'T06:00');b.setDate(b.getDate()+1);
   const l=(d.itemList||[]).filter(x=>new Date(x.period?.from)<b&&(!x.period?.to||new Date(x.period.to)>a));
