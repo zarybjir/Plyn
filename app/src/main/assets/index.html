@@ -51,6 +51,12 @@ function card(rows,title){const c=document.createElement('div');c.className='car
  $('out').append(c)}
 const num=v=>v===undefined||v===null||v===''||isNaN(Number(v))?'':Number(v).toLocaleString('cs-CZ');
 const day=v=>v?new Date(String(v).slice(0,10)+'T12:00').toLocaleDateString('cs-CZ'):'';
+const ucet=x=>x.account?.name||x.accountName||'Účet neuveden';
+// Když účet v datech chybí, vypíšou se jen názvy polí.
+const bezUctu=l=>l.some(x=>ucet(x)==='Účet neuveden')?'. Část dat nemá účet; pole: '+Object.keys(l.find(x=>ucet(x)==='Účet neuveden')).join(', '):'';
+async function all(path,name){const out=[];for(let page=1;page<=50;page++){const d=await nom(path+'&limit=100&page='+page),l=result(d,name);out.push(...l);
+  const total=d.results[name].totalCount;if(!l.length||(total===undefined?l.length<100:out.length>=total))return out}
+ throw new Error('Příliš mnoho záznamů, zvolte kratší období.')}
 const result=(d,name)=>{const x=d?.results?.[name]?.data;if(x===undefined)throw unexpected(d,name);return x};
 // Do chyby jdou jen názvy polí, žádné hodnoty.
 const unexpected=(d,name)=>new Error('Neočekávaná odpověď NomSys ('+name+'; pole: '+Object.keys(d||{}).join(', ')+' / '+Object.keys(d?.results||{}).join(', ')+').');
@@ -61,12 +67,16 @@ const nazev=n=>typeof n==='object'&&n?n.cs||n.en:n;
 const den=s=>s?new Date(s).toLocaleString('cs-CZ',{timeZone:'Europe/Prague'}):'';
 async function firm(){const f=await cams('company/getBasicInfo');if(!f?.id)throw new Error('CAMS nevrátil firmu. Jste přihlášen?');return f}
 const load={
- async nomsysA(){const[f,t]=range();const l=(result(await nom(`/contracts?count=true&limit=100&page=1&fValidityFromTill=${t}&fValidityTillFrom=${f}`),'contractList'));
-  return()=>{for(const x of l)card([['Platnost',day(x.validityFrom)+' – '+day(x.validityTill)],['Objem (kWh)',num(x.wgv)],['Vtláčecí výkon (kWh/d)',num(x.ir)],['Těžební výkon (kWh/d)',num(x.wr)],['Stav',x.status]],'Smlouva '+(x.no||''));
-   return `Smlouvy: ${l.length}${l.length===100?' (zobrazeno prvních 100)':''}`}},
- async nomsysN(){const[f,t]=range();const l=result(await nom(`/nominations?count=true&limit=100&page=1&order%5B%5D=-createdAt&fGasDayFrom=${f}&fGasDayTill=${t}&fIsLast=true`),'nominationList');
-  return()=>{for(const x of l)card([['Stav',x.status],['Pevná: nominováno',num(x.frmNominated)],['Pevná: potvrzeno',num(x.frmMatched)],['Přerušitelná: nominováno',num(x.itrNominated)],['Přerušitelná: potvrzeno',num(x.itrMatched)]],day(x.gasDay)+(x.company?.name?', '+x.company.name:''));
-   return `Nominace: ${l.length}${l.length===100?' (zobrazeno prvních 100)':''}`}},
+ async nomsysA(){const[f]=range();const l=await all(`/contracts?count=true&fValidityFromTill=${f}&fValidityTillFrom=${f}`,'contractList');
+  // Součet za jeden den. Různé stavy se nesčítají dohromady.
+  const g=new Map();for(const x of l){const u=ucet(x),key=u+'|'+(x.status||'');
+   const o=g.get(key)||g.set(key,{u,status:x.status,n:0,wgv:0,ir:0,wr:0}).get(key);o.n++;for(const k of['wgv','ir','wr'])o[k]+=Number(x[k])||0}
+  return()=>{for(const o of[...g.values()].sort((a,b)=>a.u.localeCompare(b.u,'cs')))card([['Objem (kWh)',num(o.wgv)],['Vtláčecí výkon (kWh/d)',num(o.ir)],['Těžební výkon (kWh/d)',num(o.wr)],['Stav smluv',o.status],['Počet smluv',o.n]],o.u);
+   return `Stav k ${day(f)} (datum „Od“)`+bezUctu(l)}},
+ async nomsysN(){const[f,t]=range();const l=await all(`/nominations?count=true&order%5B%5D=-createdAt&fGasDayFrom=${f}&fGasDayTill=${t}&fIsLast=true`,'nominationList');
+  l.sort((a,b)=>ucet(a).localeCompare(ucet(b),'cs')||String(a.gasDay).localeCompare(String(b.gasDay)));
+  return()=>{for(const x of l)card([['Plynárenský den',day(x.gasDay)],['Stav',x.status],['Pevná: nominováno',num(x.frmNominated)],['Pevná: potvrzeno',num(x.frmMatched)],['Přerušitelná: nominováno',num(x.itrNominated)],['Přerušitelná: potvrzeno',num(x.itrMatched)]],ucet(x));
+   return `Nominace: ${l.length}`+bezUctu(l)}},
  async nomsysB(){const[f]=range(),out=[];for(const c of await companies()){const d=await nom(`/extra-products/one-day/${f}/${encodeURIComponent(c.uuid)}`);const acc=result(d,'extraProductOneDayList').accounts;if(!acc)throw unexpected(d,'accounts');
   for(const a of acc)for(const x of a.products||[])out.push([c.name+(a.name?', '+a.name:''),x])}
   return()=>{for(const[n,x]of out)card([['Vtláčení: dostupné (kWh/d)',num(x.rate?.injection)],['Vtláčení: cena',num(x.price?.injection)],['Těžba: dostupné (kWh/d)',num(x.rate?.withdrawal)],['Těžba: cena',num(x.price?.withdrawal)]],x.key+' ('+n+')');return `Nabídka na ${day(f)}: ${out.length}`}},
@@ -84,7 +94,7 @@ async function go(which){clear();const my=run;say('Načítání…');
  try{const show=await load[sys+which]();if(my===run)say(show())}catch(e){if(my===run)say(e.message,true)}}
 function pick(s){sys=s;clear();document.body.className=s==='cams'?'cams':'';
  document.querySelector('h1').textContent=s==='cams'?'CAMS: přepravní kapacita':'NomSys: skladovací výkon';
- $('a').textContent=s==='cams'?'Nákupy':'Smlouvy';$('b').textContent=s==='cams'?'Nabídka':'Nákup';$('n').hidden=s==='cams';
+ $('a').textContent=s==='cams'?'Nákupy':'Účty';$('b').textContent=s==='cams'?'Nabídka':'Nákup';$('n').hidden=s==='cams';
  document.querySelectorAll('[data-s]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s===s));say('Zvolte, co načíst.')}
 document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>pick(b.dataset.s));
 $('a').onclick=()=>go('A');$('n').onclick=()=>go('N');$('b').onclick=()=>go('B');
