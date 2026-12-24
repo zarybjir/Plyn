@@ -14,24 +14,30 @@ jobs:
         with: { distribution: temurin, java-version: "17" }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.11.1" }
+      # Bez secrets se sestaví zkušební (debug) APK. Každé má jiný podpis,
+      # takže novou verzi pak nelze nainstalovat přes starou.
       - name: Keystore
         env:
           KS_B64: ${{ secrets.PLYN_KEYSTORE_B64 }}
         run: |
-          if [ -z "$KS_B64" ]; then
-            echo "::error::Chybí secrets PLYN_KEYSTORE_B64 a PLYN_KEYSTORE_PASSWORD."
-            exit 1
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/plyn.p12"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/plyn.p12" >> "$GITHUB_ENV"
+            echo "VARIANT=release" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Chybí secrets, vznikne zkušební APK."
+            echo "VARIANT=debug" >> "$GITHUB_ENV"
           fi
-          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/plyn.p12"
-          echo "KEYSTORE_FILE=$RUNNER_TEMP/plyn.p12" >> "$GITHUB_ENV"
       - name: Build
         env:
           KEYSTORE_PASSWORD: ${{ secrets.PLYN_KEYSTORE_PASSWORD }}
-        run: gradle --no-daemon assembleRelease
+        run: gradle --no-daemon --console=plain "assemble${VARIANT^}"
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp nomsys/build/outputs/apk/release/nomsys-release.apk nomsys.apk
-          cp cams/build/outputs/apk/release/cams-release.apk cams.apk
-          gh release create "v$GITHUB_RUN_NUMBER" nomsys.apk cams.apk --target "$GITHUB_SHA" --latest --title "Verze $GITHUB_RUN_NUMBER" --notes "Ukázkové appky NomSys a CAMS."
+          cp "nomsys/build/outputs/apk/$VARIANT/nomsys-$VARIANT.apk" nomsys.apk
+          cp "cams/build/outputs/apk/$VARIANT/cams-$VARIANT.apk" cams.apk
+          NOTES="Ukázkové appky NomSys a CAMS."
+          if [ "$VARIANT" = debug ]; then NOTES="$NOTES Zkušební podpis: před instalací další verze je nutné appku odinstalovat."; fi
+          gh release create "v$GITHUB_RUN_NUMBER" nomsys.apk cams.apk --target "$GITHUB_SHA" --latest --title "Verze $GITHUB_RUN_NUMBER" --notes "$NOTES"
