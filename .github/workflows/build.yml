@@ -36,8 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp "nomsys/build/outputs/apk/$VARIANT/nomsys-$VARIANT.apk" nomsys.apk
-          cp "cams/build/outputs/apk/$VARIANT/cams-$VARIANT.apk" cams.apk
-          NOTES="Ukázkové appky NomSys a CAMS."
+          cp "app/build/outputs/apk/$VARIANT/app-$VARIANT.apk" plyn.apk
+          NOTES="Plyn: NomSys a CAMS, pouze čtení."
           if [ "$VARIANT" = debug ]; then NOTES="$NOTES Zkušební podpis: před instalací další verze je nutné appku odinstalovat."; fi
-          gh release create "v$GITHUB_RUN_NUMBER" nomsys.apk cams.apk --target "$GITHUB_SHA" --latest --title "Verze $GITHUB_RUN_NUMBER" --notes "$NOTES"
+          gh release create "v$GITHUB_RUN_NUMBER" plyn.apk --target "$GITHUB_SHA" --latest --title "Verze $GITHUB_RUN_NUMBER" --notes "$NOTES"

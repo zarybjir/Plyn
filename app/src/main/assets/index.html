@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plyn</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--fg:#17202a;--mut:#5d6b7a;--line:#d8dde3;--acc:#1557a6;--err:#b3261e}
+body.cams{--acc:#0f6b52}
+@media (prefers-color-scheme:dark){:root{--bg:#11161c;--card:#1a222b;--fg:#e8edf2;--mut:#9aa8b6;--line:#303b47;--acc:#6fb0ff;--err:#ff8a80}body.cams{--acc:#54d3a8}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif;border-top:6px solid var(--acc)}
+header,main,nav,footer{max-width:520px;margin:auto;padding:10px 16px}
+button,input{font:inherit;color:inherit;min-height:44px;width:100%;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:8px 10px}
+[aria-pressed=true],.main{background:var(--acc);border-color:var(--acc);color:var(--card);font-weight:600}
+.row{display:flex;gap:8px}
+h1{font-size:19px;color:var(--acc);margin:12px 0 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;overflow-wrap:anywhere}
+.card div{display:flex;justify-content:space-between;gap:12px}.card span{color:var(--mut)}.card b{font-weight:500;text-align:right}
+label{display:block;font-size:14px;color:var(--mut);margin:8px 0 4px}
+.err{color:var(--err)}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+<div class="row"><button type="button" data-s="nomsys">NomSys</button><button type="button" data-s="cams">CAMS</button></div>
+<h1></h1>
+</header>
+<nav>
+<div class="row"><button id="login" class="main">Přihlásit</button><button id="logout">Odhlásit vše</button></div>
+<div id="range"><label for="from">Od</label><input id="from" type="date"><label for="to">Do</label><input id="to" type="date"></div>
+<div class="row" style="margin-top:10px"><button id="a"></button><button id="b">Nabídka</button></div>
+</nav>
+<main><p id="msg" role="status">Nejdřív se přihlaste.</p><div id="out"></div>
+<p style="color:var(--mut);font-size:14px">Verze pouze pro čtení. Nákup a žádosti jsou vypnuté.</p></main>
+<footer><p id="ver"></p><button id="upd">Zkontrolovat aktualizaci</button><p id="ust" role="status"></p></footer>
+<script>
+const $=id=>document.getElementById(id),A=window.Android;
+let sys='nomsys',seq=0,run=0;const waiting={};
+window.reply=(id,ok,text)=>{const w=waiting[id];if(!w)return;delete waiting[id];
+ if(!ok)return w.no(new Error(text));try{w.yes(JSON.parse(text))}catch(e){w.no(new Error('Neočekávaná odpověď.'))}};
+const call=f=>new Promise((yes,no)=>{const id=++seq;waiting[id]={yes,no};f(id)});
+const nom=path=>call(id=>A.nomsys(id,path));
+const cams=(cmd,args={})=>call(id=>A.cams(id,cmd,JSON.stringify(args)));
+window.status_=t=>$('ust').textContent=t;
+window.returned=()=>say('Zvolte, co načíst.');
+function say(t,err){$('msg').textContent=t;$('msg').className=err?'err':''}
+function card(rows,title){const c=document.createElement('div');c.className='card';
+ if(title){const h=document.createElement('strong');h.textContent=title;c.append(h)}
+ for(const[k,v]of rows){if(v===undefined||v===null||v==='')continue;const d=document.createElement('div'),s=document.createElement('span'),b=document.createElement('b');s.textContent=k;b.textContent=v;d.append(s,b);c.append(d)}
+ $('out').append(c)}
+// NomSys: jména polí nejsou ověřená, proto se vypisují všechna.
+function flat(o,p='',out=[]){for(const[k,v]of Object.entries(o||{})){if(out.length>24)break;
+ if(v&&typeof v==='object'){if(!Array.isArray(v))flat(v,p+k+'.',out)}else if(!/uuid/i.test(k))out.push([p+k,v])}return out}
+const result=(d,name)=>{const x=d?.data?.results?.[name]?.data;if(x===undefined)throw new Error('Neočekávaná odpověď NomSys.');return x};
+const items=x=>Array.isArray(x)?x:x?.itemList||x?.items||x?.rows||[x];
+async function companies(){const d=await nom('/resolvers?companies%5B0%5D%5Bns%5D=companyList&companies%5B0%5D%5Border%5D%5B%5D=name');
+ const l=d?.data?.results?.resolverList?.data?.companyList;if(!l)throw new Error('Neočekávaná odpověď NomSys.');return l}
+const range=()=>{const f=$('from').value,t=$('to').value;if(!f||!t||t<f)throw new Error('Zadejte platné období.');return[f,t]};
+const nazev=n=>typeof n==='object'&&n?n.cs||n.en:n;
+const den=s=>s?new Date(s).toLocaleString('cs-CZ',{timeZone:'Europe/Prague'}):'';
+async function firm(){const f=await cams('company/getBasicInfo');if(!f?.id)throw new Error('CAMS nevrátil firmu. Jste přihlášen?');return f}
+const load={
+ async nomsysA(){const[f,t]=range();const l=items(result(await nom(`/contracts?count=true&limit=100&page=1&fValidityFromTill=${t}&fValidityTillFrom=${f}`),'contractList'));
+  return()=>{for(const x of l)card(flat(x));return `Smlouvy: ${l.length}${l.length===100?' (zobrazeno prvních 100)':''}`}},
+ async nomsysB(){const[f]=range(),out=[];for(const c of await companies()){const d=await nom(`/extra-products/one-day/${f}/${encodeURIComponent(c.uuid)}`);out.push([c.name,items(result(d,'extraProductOneDayList'))])}
+  return()=>{for(const[n,l]of out)for(const x of l)card(flat(x),n);return `Nabídka na ${f}`}},
+ async camsA(){const[f,t]=range(),fm=await firm();const d=await cams('capacityRequest/list',{brpIdList:[fm.id],orderBy:{cts:'desc'}});
+  const a=new Date(f+'T06:00'),b=new Date(t+'T06:00');b.setDate(b.getDate()+1);
+  const l=(d.itemList||[]).filter(x=>new Date(x.period?.from)<b&&(!x.period?.to||new Date(x.period.to)>a));
+  return()=>{for(const x of l)card([['Bod',nazev(x.interconnectionPoint?.name)||x.interconnectionPoint?.id||x.interconnectionPointId],['Od',den(x.period?.from)],['Do',den(x.period?.to)],['Typ',x.capacityTypeCode],['Období',x.periodTypeCode],['kWh/h',x.quantityRequest],['Stav',x.stateCode]],'Požadavek '+x.id);
+   return `Požadavky v období: ${l.length}. Smlouvy se zatím nenačítají.`}},
+ async camsB(){const fm=await firm(),d=await cams('capacityRequest/initCreate',{brpId:fm.id});
+  const web=d.productTypeIpAndPeriodTypes?.web||{},ci=d.initData||{},name=(list,key,v)=>nazev((list||[]).find(x=>String(x[key])===String(v))?.name)||v;
+  return()=>{for(const[p,points]of Object.entries(web))for(const[id,types]of Object.entries(points))card([['Produkt',name(ci.productType,'code',p)],['Období',types.map(c=>name(ci.periodType,'code',c)).join(', ')]],name(ci.interconnectionPointList,'id',id));
+   return `Nabídka pro ${nazev(fm.name)||fm.id}`}}};
+function clear(){run++;$('out').textContent='';for(const id in waiting)delete waiting[id]}
+async function go(which){clear();const my=run;say('Načítání…');
+ try{const show=await load[sys+which]();if(my===run)say(show())}catch(e){if(my===run)say(e.message,true)}}
+function pick(s){sys=s;clear();document.body.className=s==='cams'?'cams':'';
+ document.querySelector('h1').textContent=s==='cams'?'CAMS: přepravní kapacita':'NomSys: skladovací výkon';
+ $('a').textContent=s==='cams'?'Požadavky':'Smlouvy';
+ document.querySelectorAll('[data-s]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s===s));say('Zvolte, co načíst.')}
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>pick(b.dataset.s));
+$('a').onclick=()=>go('A');$('b').onclick=()=>go('B');
+$('login').onclick=()=>A.login(sys);
+$('logout').onclick=()=>{clear();A.logout();say('Odhlášeno.')};
+$('upd').onclick=()=>A.update();
+const today=new Date(),iso=new Date(today-today.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+$('from').value=$('to').value=iso;
+pick('nomsys');say('Nejdřív se přihlaste.');$('ver').textContent='Verze '+A.version();
+</script>
+</body>
+</html>
