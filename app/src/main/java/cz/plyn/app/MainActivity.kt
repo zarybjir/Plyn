@@ -1,10 +1,13 @@
 package cz.plyn.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -14,6 +17,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.Toast
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -28,6 +33,12 @@ private const val NOMSYS_API = "https://nomsys-api.czgs.cz"
 private const val CAMS_PORTAL = "https://portal.cams.net4gas.cz/"
 private const val CAMS_CAPACITY = CAMS_PORTAL + "usy-cams-capacityg01/10700000000000000000000000000010/"
 private const val CAMS_CCM = CAMS_PORTAL + "usy-camsg01-ccm/10300000000000000000000000000010/"
+
+private const val CODE_INPUT = "[...document.querySelectorAll('input')].find(i=>i.offsetParent&&" +
+    "['text','tel','number'].includes(i.type)&&i.id!=='userNameInput')"
+private const val PAGE_STATE = "(()=>{const e=document.getElementById('errorText');if(e&&e.textContent.trim())return 'error';" +
+    "const p=document.getElementById('passwordInput');if(p&&p.offsetParent)return 'password';" +
+    "return $CODE_INPUT?'code':''})()"
 
 /** Appka pouze čte: NomSys jen metodou GET, z CAMS jen tyto příkazy. */
 private val CAMS_READ = mapOf(
@@ -93,6 +104,119 @@ class MainActivity : Activity() {
         login.visibility = View.VISIBLE
     }
 
+    private var camsRun = 0
+
+    private fun field(hint: String, type: Int, autofill: String) = EditText(this).apply {
+        this.hint = hint
+        inputType = type
+        setAutofillHints(autofill)
+    }
+
+    private fun ask(title: String, fields: List<EditText>, ok: () -> Unit, web: (() -> Unit)? = null) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 16, 48, 0)
+            fields.forEach { addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(title).setView(box)
+            .setPositiveButton("Přihlásit") { _, _ -> ok() }
+            .setNegativeButton("Zrušit") { _, _ -> camsRun++ }
+        if (web != null) dialog.setNeutralButton("Přes web") { _, _ -> web() }
+        dialog.setCancelable(false).show()
+    }
+
+    private fun status(text: String, error: Boolean = false) =
+        js("window.say && say(" + JSONObject.quote(text) + ",$error)")
+
+    /** Jméno a heslo se nikam neukládají, jen se odešlou přihlašované službě. */
+    private fun startLogin(system: String) {
+        val name = field("Uživatelské jméno", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, View.AUTOFILL_HINT_USERNAME)
+        val pass = field("Heslo", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, View.AUTOFILL_HINT_PASSWORD)
+        ask(if (system == "nomsys") "NomSys" else "CAMS", listOf(name, pass), {
+            val user = name.text.toString().trim()
+            val secret = pass.text.toString()
+            pass.text.clear()
+            status("Přihlašování…")
+            if (system == "nomsys") nomsysLogin(user, secret) else camsLogin(user, secret)
+        }, { showLogin(system) })
+    }
+
+    private fun nomsysLogin(user: String, secret: String) = thread {
+        try {
+            val body = JSONObject().put("username", user).put("password", secret).toString()
+            val status = nomsysRequest("POST", "/login", body).first
+            if (status < 300) status("Přihlášeno.")
+            else status("Přihlášení do NomSys se nepodařilo (chyba $status).", true)
+        } catch (e: Exception) {
+            status("NomSys není dostupný: ${e.message}", true)
+        }
+    }
+
+    /**
+     * Vyplní přihlašovací stránku NET4GAS na pozadí. Údaje se vkládají jen na adfs.net4gas.cz.
+     * Když stránka vypadá jinak, než se čeká, zobrazí se a přihlášení se dokončí ručně.
+     */
+    private fun camsLogin(user: String, secret: String) {
+        sites.remove("cams")?.destroy()
+        if (login.childCount > 1) login.removeViewAt(1)
+        val view = site("cams")
+        val run = ++camsRun
+        var password: String? = secret
+        var codeAsked = false
+        var idle = 0
+
+        fun step() {
+            if (run != camsRun || sites["cams"] !== view) return
+            val url = Uri.parse(view.url ?: "")
+            val adfs = url.scheme == "https" && url.host == "adfs.net4gas.cz"
+            if (password == null && url.scheme == "https" && url.host == "portal.cams.net4gas.cz") {
+                if (login.visibility == View.VISIBLE) closeLogin()
+                status("Přihlášeno.")
+                return
+            }
+            idle++
+            if (idle == 30 && login.visibility != View.VISIBLE) {
+                Toast.makeText(this, "Dokončete přihlášení na stránce NET4GAS.", Toast.LENGTH_LONG).show()
+                showLogin("cams")
+            }
+            if (idle > 600) return
+            val next = { main.postDelayed({ step() }, 700); Unit }
+            if (!adfs || login.visibility == View.VISIBLE && password == null) return next()
+            view.evaluateJavascript(PAGE_STATE) { raw ->
+                when (runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull()) {
+                    "password" -> {
+                        val value = password
+                        if (value != null) {
+                            password = null
+                            idle = 0
+                            view.evaluateJavascript(
+                                "document.getElementById('userNameInput').value=" + JSONObject.quote(user) +
+                                    ";document.getElementById('passwordInput').value=" + JSONObject.quote(value) +
+                                    ";document.getElementById('submitButton').click()", null)
+                        }
+                    }
+                    "error" -> if (password == null) {
+                        status("CAMS přihlášení odmítl. Zkontrolujte jméno, heslo nebo kód.", true)
+                        return@evaluateJavascript
+                    }
+                    "code" -> if (!codeAsked) {
+                        codeAsked = true
+                        val code = field("Kód z autentizační aplikace", InputType.TYPE_CLASS_NUMBER, "smsOTPCode")
+                        ask("Druhý faktor", listOf(code), {
+                            idle = 0
+                            view.evaluateJavascript(
+                                "(()=>{const i=$CODE_INPUT;if(!i)return;i.value=" + JSONObject.quote(code.text.toString().trim()) +
+                                    ";i.dispatchEvent(new Event('input',{bubbles:true}));const f=i.form;" +
+                                    "const b=f&&f.querySelector('[type=submit],#submitButton');b?b.click():f&&f.submit()})()", null)
+                        }, { showLogin("cams") })
+                    }
+                }
+                next()
+            }
+        }
+        step()
+    }
+
     private fun closeLogin() {
         login.visibility = View.GONE
         js("window.returned && returned()")
@@ -115,7 +239,7 @@ class MainActivity : Activity() {
         js("reply($id,$ok," + JSONObject.quote(text) + ")")
     }
 
-    private fun nomsysRequest(method: String, path: String): Pair<Int, String> {
+    private fun nomsysRequest(method: String, path: String, payload: String = "{}"): Pair<Int, String> {
         val cookies = CookieManager.getInstance()
         val c = URL(NOMSYS_API + path).openConnection() as HttpURLConnection
         c.requestMethod = method
@@ -128,7 +252,7 @@ class MainActivity : Activity() {
         if (method == "POST") {
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write("{}".toByteArray()) }
+            c.outputStream.use { it.write(payload.toByteArray()) }
         }
         val status = c.responseCode
         c.headerFields.filterKeys { it.equals("Set-Cookie", ignoreCase = true) }.values.flatten()
@@ -208,11 +332,12 @@ class MainActivity : Activity() {
     private inner class Bridge {
         @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
         @JavascriptInterface fun update() = Updater.run(applicationContext)
-        @JavascriptInterface fun login(system: String) { main.post { showLogin(system) } }
+        @JavascriptInterface fun login(system: String) { main.post { startLogin(system) } }
         @JavascriptInterface fun nomsys(id: Int, path: String) { nomsysGet(id, path) }
         @JavascriptInterface fun cams(id: Int, command: String, args: String) { main.post { camsGet(id, command, args) } }
         @JavascriptInterface fun logout() {
             main.post {
+                camsRun++
                 nomsysLogout()
                 sites.values.forEach { it.destroy() }
                 sites.clear()
